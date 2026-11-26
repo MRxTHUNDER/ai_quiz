@@ -77,6 +77,7 @@ export const CreateTest = async (req: Request, res: Response) => {
     // Check if we have enough questions in the database
     const availableQuestionsCount = await QuestionModel.countDocuments({
       SubjectId: subjectExists._id,
+      ...(entranceExam && { entranceExam: entranceExam._id }),
     });
 
     if (availableQuestionsCount < totalQuestionsToUse) {
@@ -89,6 +90,7 @@ export const CreateTest = async (req: Request, res: Response) => {
     // Get all questions from the subject (for proper randomization)
     const allQuestions = await QuestionModel.find({
       SubjectId: subjectExists._id,
+      ...(entranceExam && { entranceExam: entranceExam._id }),
     })
       .select("_id");
 

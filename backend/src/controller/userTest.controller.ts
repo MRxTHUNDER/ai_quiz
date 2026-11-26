@@ -372,45 +372,26 @@ export const StartTest = async (req: Request, res: Response) => {
       subjectId,
     );
 
-    // Get all question IDs in this test
-    const testQuestionIds = (test.questions as any[]).map((q: any) =>
-      q._id.toString(),
-    );
-
-    // Filter out already answered questions
-    const availableQuestionIds = testQuestionIds.filter(
-      (qId) => !answeredQuestionIds.has(qId),
-    );
-
-    // Check if we have enough new questions
+    // Select from the exam's question bank and persist the set for this attempt.
+    // Sampling in MongoDB avoids loading the entire question bank into memory.
+    const selectedQuestions = await QuestionModel.aggregate([
+      { $match: {
+        entranceExam: new mongoose.Types.ObjectId(entranceExamId),
+        SubjectId: new mongoose.Types.ObjectId(subjectId),
+        _id: { $nin: Array.from(answeredQuestionIds, id => new mongoose.Types.ObjectId(id)) },
+      } },
+      { $sample: { size: test.totalQuestions } },
+      { $project: { _id: 1 } },
+    ]);
+    const availableQuestionIds = selectedQuestions.map((q) => q._id);
     if (availableQuestionIds.length === 0) {
       res.status(400).json({
         success: false,
-        message:
-          "You have already answered all available questions for this test. Please try a different test or subject.",
-        data: {
-          answeredQuestionsCount: answeredQuestionIds.size,
-          availableQuestionsCount: 0,
-          requiredQuestionsCount: test.totalQuestions,
-        },
+        message: "No unanswered questions are currently available for this exam and subject.",
       });
       return;
     }
-
-    // Warn if fewer questions available than required (but still allow)
-    if (availableQuestionIds.length < test.totalQuestions) {
-      console.warn(
-        `User ${userId} starting test with only ${availableQuestionIds.length} new questions ` +
-          `(requires ${test.totalQuestions}, already answered ${answeredQuestionIds.size})`,
-      );
-    }
-
-    // Create new UserResult
-    // Use actual available questions count (or required count, whichever is smaller)
-    const actualTotalQuestions = Math.min(
-      test.totalQuestions,
-      availableQuestionIds.length,
-    );
+    const actualTotalQuestions = availableQuestionIds.length;
 
     const startTime = new Date();
     const newAttempt = await UserResult.create({
@@ -419,6 +400,7 @@ export const StartTest = async (req: Request, res: Response) => {
       entranceExamId,
       startTime,
       totalQuestions: actualTotalQuestions,
+      questionIds: availableQuestionIds,
       status: TestStatus.IN_PROGRESS,
       answers: [],
       attemptedCount: 0,
@@ -522,6 +504,28 @@ export const GetTestQuestions = async (req: Request, res: Response) => {
         success: false,
         message: "Test not found",
       });
+      return;
+    }
+
+    // New attempts have a stable question set. Legacy attempts continue through
+    // the original test-based path below, preserving their existing behavior.
+    if (attempt.questionIds) {
+      const questions = await QuestionModel.find({ _id: { $in: attempt.questionIds } })
+        .select("questionsText Options");
+      const byId = new Map(questions.map(q => [q._id.toString(), q]));
+      const ordered = attempt.questionIds.map(id => byId.get(id.toString()));
+      if (ordered.some(q => !q)) {
+        res.status(409).json({ success: false, message: "Some questions for this attempt are no longer available. Please contact support." });
+        return;
+      }
+      res.status(200).json({ success: true, data: {
+        attemptId: attempt._id.toString(),
+        questions: ordered.map((q, index) => ({ id: q!._id.toString(), questionNumber: index + 1, questionsText: q!.questionsText, Options: q!.Options })),
+        totalQuestions: ordered.length,
+        originalTotalQuestions: test.totalQuestions,
+        durationMinutes: test.durationMinutes,
+        ...(ordered.length < test.totalQuestions && { warning: `Only ${ordered.length} unanswered questions are available.` }),
+      } });
       return;
     }
 
@@ -655,6 +659,11 @@ export const SubmitAnswer = async (req: Request, res: Response) => {
         success: false,
         message: `Cannot submit answer. Test is already ${attempt.status}.`,
       });
+      return;
+    }
+
+    if (attempt.questionIds && !attempt.questionIds.some(id => id.toString() === questionId)) {
+      res.status(400).json({ success: false, message: "Question does not belong to this attempt" });
       return;
     }
 
@@ -826,7 +835,7 @@ export const EndTest = async (req: Request, res: Response) => {
     // Create a map of questionId to correct option LETTER (A/B/C/D) for quick lookup.
     // Frontend submits selectedOption as letter; DB stores correctOption as option text.
     const correctAnswersMap = new Map();
-    (test.questions as any[]).forEach((question: any) => {
+    (await QuestionModel.find({ _id: { $in: attempt.answers.map(a => a.questionId) } }).select("_id correctOption Options")).forEach((question: any) => {
       const options = question.Options || [];
       const idx = options.indexOf(question.correctOption);
       const correctLetter =
@@ -967,7 +976,7 @@ export const AbandonTest = async (req: Request, res: Response) => {
         };
 
         const correctAnswersMap = new Map();
-        (test.questions as any[]).forEach((question: any) => {
+        (await QuestionModel.find({ _id: { $in: attempt.answers.map(a => a.questionId) } }).select("_id correctOption Options")).forEach((question: any) => {
           const options = question.Options || [];
           const idx = options.indexOf(question.correctOption);
           const correctLetter =
@@ -1093,7 +1102,7 @@ export const TimeUpTest = async (req: Request, res: Response) => {
 
     // Create a map of questionId to correct option LETTER (A/B/C/D).
     const correctAnswersMap = new Map();
-    (test.questions as any[]).forEach((question: any) => {
+    (await QuestionModel.find({ _id: { $in: attempt.answers.map(a => a.questionId) } }).select("_id correctOption Options")).forEach((question: any) => {
       const options = question.Options || [];
       const idx = options.indexOf(question.correctOption);
       const correctLetter =
@@ -1234,7 +1243,7 @@ export const GetTestResult = async (req: Request, res: Response) => {
 
     // Create a map of questionId to question details
     const questionsMap = new Map();
-    (testQuestions.questions as any[]).forEach((question: any) => {
+    (await QuestionModel.find({ _id: { $in: attempt.answers.map(a => a.questionId) } }).select("questionsText Options correctOption")).forEach((question: any) => {
       questionsMap.set(question._id.toString(), {
         id: question._id.toString(),
         questionsText: question.questionsText,

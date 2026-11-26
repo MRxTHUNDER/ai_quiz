@@ -19,6 +19,12 @@ const userResultSchema = new Schema(
       required: true,
     },
 
+    // Undefined for attempts created before question sets were stored per attempt.
+    questionIds: {
+      type: [{ type: Schema.Types.ObjectId, ref: "Questions" }],
+      default: undefined,
+    },
+
     answers: [
       {
         questionId: {

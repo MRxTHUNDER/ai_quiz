@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import toast from "react-hot-toast";
 import { useNavigate } from "react-router-dom";
 import {
   BookOpen,
@@ -88,6 +89,7 @@ function Tests() {
       const errorMessage =
         err.response?.data?.message || "Failed to start test";
       setError(errorMessage);
+      toast.error(errorMessage);
       // Error is displayed in the error message div
     }
   };
@@ -134,6 +136,7 @@ function Tests() {
       const errorMessage =
         err.response?.data?.message || "Failed to start test";
       setError(errorMessage);
+      toast.error(errorMessage);
       // Error is already displayed in the error message div above
     } finally {
       setCreatingTest(false);
